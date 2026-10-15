@@ -1,163 +1,80 @@
-//	Copyright (c) 2011-2023 by Artem A. Gevorkyan (gevorkyan.org)
-//
-//	Permission is hereby granted, free of charge, to any person obtaining a copy
-//	of this software and associated documentation files (the "Software"), to deal
-//	in the Software without restriction, including without limitation the rights
-//	to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//	copies of the Software, and to permit persons to whom the Software is
-//	furnished to do so, subject to the following conditions:
-//
-//	The above copyright notice and this permission notice shall be included in
-//	all copies or substantial portions of the Software.
-//
-//	THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//	IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//	FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//	AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//	LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//	OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-//	THE SOFTWARE.
-
 #pragma once
 
-#include "scheduler.h"
-#include "task_node.h"
-#include "type_traits.h"
+#include "continuation_callback.h"
+
+#include <utility>
 
 namespace tasker
 {
-	struct cancelled : std::exception
-	{
-	};
-
 	template <typename T>
-	class task : task_node<T>::ptr
+	class task
 	{
 	public:
-		explicit task(typename task_node<T>::ptr &&node);
+		template <typename PtrT>
+		task(PtrT &&node);
+		task(task &&other) = default;
 
 		template <typename F>
-		task<detail::invoke_result_t<F, const async_result<T> &>> then(F &&continuation_callback, queue &continue_on) const;
-
-		task<detail::unwrapped_result_t<T>> unwrap() const;
-
-	private:
-		template <typename T2>
-		friend struct task_unwrap;
-	};
-
-	template <typename T, typename F>
-	struct task_root : task_node<T>
-	{
-		task_root(F &&from);
-
-		typename std::remove_reference<F>::type callback;
-	};
-
-	template <typename F, typename ArgT>
-	struct task_continuation : task_node<detail::invoke_result_t<F, const async_result<ArgT> &>>, continuation<ArgT>
-	{
-		task_continuation(F &&from, queue &continue_on);
-
-		virtual void begin(const std::shared_ptr< const async_result<ArgT> > &antecedent_result) override;
+		detail::continuation_task_t<F, T> then(F &&continuation_cb, queue &continue_on) &&;
+		task<detail::unwrapped_result_t<T>> unwrap() &&;
+		shared_task<T> share() &&;
 
 	private:
-		F _callback;
-		queue &_continue_on;
+		typename task_node<T>::ptr _node;
 	};
 
-	template <typename T>
-	struct task_unwrap : task_node<T>, continuation< task<T> >, continuation<T>
-	{
-		virtual void begin(const std::shared_ptr< const async_result< task<T> > > &antecedent_result) override
-		{	(**antecedent_result)->then(std::static_pointer_cast<task_unwrap>(this->shared_from_this()));	}
-
-		virtual void begin(const std::shared_ptr< const async_result<T> > &antecedent_result) override
-		{	this->set_result([&] (async_result<T> &r) {	r = *antecedent_result;	});	}
-	};
-
-
-
-	template <typename T, typename F>
-	inline void handle_exception(task_node<T> &target, F &&f)
-	{
-		try
-		{	f();	}
-		catch (...)
-		{	target.fail(std::current_exception());	}
-	}
-
-	template <typename T, typename CallbackT>
-	inline void set_result(task_node<T> &target, CallbackT &callback)
-	{	handle_exception(target, [&] {	target.set(callback());	});	}
-
-	template <typename CallbackT>
-	inline void set_result(task_node<void> &target, CallbackT &callback)
-	{	handle_exception(target, [&] {	callback(), target.set();	});	}
-
-	template <typename T, typename CallbackT, typename A>
-	inline void set_result(task_node<T> &target, CallbackT &callback, A &antecedent)
-	{	handle_exception(target, [&] {	target.set(callback(antecedent));	});	}
-
-	template <typename CallbackT, typename A>
-	inline void set_result(task_node<void> &target, CallbackT &callback, A &antecedent)
-	{	handle_exception(target, [&] {	callback(antecedent), target.set();	});	}
 
 
 	template <typename T>
-	inline task<T>::task(typename task_node<T>::ptr &&node)
-		: task_node<T>::ptr(std::forward<typename task_node<T>::ptr>(node))
+	template <typename PtrT>
+	inline task<T>::task(PtrT &&node)
+		: _node(std::forward<PtrT>(node))
 	{	}
 
 	template <typename T>
 	template <typename F>
-	inline task<detail::invoke_result_t<F, const async_result<T> &>> task<T>::then(F &&continuation_callback,
-		queue &continue_on) const
+	inline detail::continuation_task_t<F, T> task<T>::then(F &&continuation_cb, queue &continue_on) &&
 	{
-		auto c = std::make_shared< task_continuation<F, T> >(std::forward<F>(continuation_callback), continue_on);
+		auto c = std::make_shared<continuation_callback<F, async_result<T>>>(std::forward<F>(continuation_cb), continue_on);
+		auto antecedent = std::move(_node);
 
-		(*this)->then(c);
-		return task<detail::invoke_result_t<F, const async_result<T> &>>(std::move(c));
+		antecedent->then(c);
+		return c;
 	}
 
 	template <typename T>
-	inline task<detail::unwrapped_result_t<T>> task<T>::unwrap() const
+	inline task<detail::unwrapped_result_t<T>> task<T>::unwrap() &&
 	{
-		auto c = std::make_shared< task_unwrap<detail::unwrapped_result_t<T>> >();
+		using U = detail::unwrapped_result_t<T>;
 
-		(*this)->then(c);
-		return task<detail::unwrapped_result_t<T>>(std::move(c));
-	}
+		auto c = std::make_shared<task_node<U>>();
 
-
-	template <typename T, typename F>
-	inline task_root<T, F>::task_root(F &&from)
-		: callback(std::forward<F>(from))
-	{	}
-
-
-	template <typename F, typename ArgT>
-	inline task_continuation<F, ArgT>::task_continuation(F &&from, queue &continue_on)
-		: _callback(std::forward<F>(from)), _continue_on(continue_on)
-	{	}
-
-	template <typename F, typename ArgT>
-	inline void task_continuation<F, ArgT>::begin(const std::shared_ptr< const async_result<ArgT> > &result)
-	{
-		auto self = std::static_pointer_cast<task_continuation>(this->shared_from_this());
-
-		_continue_on.schedule([result, self] {	tasker::set_result(*self, self->_callback, *result);	});
+		std::move(*this).then([c] (async_result<T> &&rr) {
+			trap_exception(*c, [&c, &rr] {
+				std::move(*rr).then([c] (async_result<U> &&r) {
+					forward_result<tasker::task_node>(*c, [&] {	return *std::move(r);	});
+				}, immediate);
+			});
+		}, immediate);
+		return c;
 	}
 
 
 	template <typename F>
 	inline task<detail::invoke_result_t<F>> schedule_task(F &&task_callback, queue &run_on)
 	{
-		typedef detail::invoke_result_t<F> task_type;
+		struct task_root : task_node<detail::invoke_result_t<F>>
+		{
+			task_root(F &&from)
+				: callback(std::forward<F>(from))
+			{	}
 
-		auto r = std::make_shared< task_root<task_type, F> >(std::forward<F>(task_callback));
+			F callback;
+		};
 
-		run_on.schedule([r] {	tasker::set_result(*r, r->callback);	});
-		return task<task_type>(std::move(r));
+		auto r = std::make_shared<task_root>(std::forward<F>(task_callback));
+
+		run_on.schedule([r] {	forward_result<tasker::task_node>(*r, r->callback);	});
+		return r;
 	}
 }

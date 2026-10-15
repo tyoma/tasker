@@ -11,171 +11,10 @@ namespace tasker
 {
 	namespace tests
 	{
-		namespace
-		{
-			template <typename T>
-			using result_ref = const async_result<T> &;
-		}
-
-		begin_test_suite( TaskAlgorithmLoopTests )
-			test( LooperRunsTheBodyOnesThenExits )
-			{
-				// INIT
-				mocks::queue q, q2;
-				auto called = 0u;
-				auto complete = false;
-
-				// INIT / ACT
-				loop([&] () -> task<bool> {
-					auto t = make_shared< task_node<bool> >();
-
-					called++;
-					t->set(std::move(false));
-					return task<bool>(std::move(t));
-				}, q).then([&] (result_ref<void> r) {
-					*r; // no exception
-					complete = true;
-				}, q2);
-
-				// ASSERT
-				assert_equal(1u, q.tasks.size());
-				assert_equal(0u, called);
-
-				// ACT
-				q.run_one(); // body
-
-				// ASSERT
-				assert_equal(1u, q.tasks.size());
-				assert_equal(1u, called);
-				assert_is_empty(q2.tasks);
-
-				// ACT
-				q.run_one(); // condition
-
-				// ASSERT
-				assert_is_empty(q.tasks);
-				assert_equal(1u, called);
-				assert_is_false(complete);
-				assert_equal(1u, q2.tasks.size());
-
-				// ACT
-				q2.run_one();
-
-				// ASSERT
-				assert_is_true(complete);
-		}
-
-
-			test( LooperRunsTheBodyUntilItReturnsFalse )
-			{
-				// INIT
-				mocks::queue q, q2;
-				auto times = 3u;
-				auto complete = false;
-
-				// ACT
-				loop([&] () -> task<bool> {
-					auto t = make_shared< task_node<bool> >();
-
-					t->set(std::move(--times > 0u));
-					return task<bool>(std::move(t));
-				}, q).then([&] (result_ref<void> r) {
-					*r; // no exception
-					complete = true;
-				}, q2);
-
-				// ASSERT
-				assert_equal(1u, q.tasks.size());
-
-				// ACT
-				q.run_one(); // body
-
-				// ASSERT
-				assert_equal(2u, times);
-				assert_equal(1u, q.tasks.size());
-
-				// ACT
-				q.run_one(); // condition
-
-				// ASSERT
-				assert_equal(2u, times);
-				assert_equal(1u, q.tasks.size());
-
-				// ACT
-				q.run_one(); // body
-
-				// ASSERT
-				assert_equal(1u, times);
-				assert_equal(1u, q.tasks.size());
-
-				// ACT
-				q.run_one(); // condition
-
-				// ASSERT
-				assert_equal(1u, times);
-				assert_equal(1u, q.tasks.size());
-
-				// ACT
-				q.run_one(); // body
-
-				// ASSERT
-				assert_equal(0u, times);
-				assert_equal(1u, q.tasks.size());
-				assert_is_empty(q2.tasks);
-
-				// ACT
-				q.run_one(); // condition
-
-				// ASSERT
-				assert_is_empty(q.tasks);
-				assert_equal(1u, q2.tasks.size());
-				assert_is_false(complete);
-
-				// ACT
-				q2.run_one();
-
-				// ASSERT
-				assert_is_empty(q.tasks);
-				assert_is_empty(q2.tasks);
-				assert_is_true(complete);
-			}
-
-
-			test( LoopExitsIfABodyThrowsAnException )
-			{
-				// INIT
-				mocks::queue q;
-				auto complete = false;
-
-				// ACT
-				loop([&] () -> task<bool> {
-					auto t = make_shared< task_node<bool> >();
-
-					t->fail(runtime_error(""));
-					return task<bool>(std::move(t));
-				}, q).then([&] (result_ref<void> r) {
-					try
-					{
-						*r;
-					}
-					catch (runtime_error &)
-					{
-						complete = true;
-					}
-				}, q);
-
-				q.run_till_end();
-
-				// ASSERT
-				assert_is_true(complete);
-			}
-
-		end_test_suite
-
 		begin_test_suite( TaskAlgorithmWhenAllTests )
 			template <typename T>
 			static task<T> from_node(const shared_ptr<task_node<T>> &from)
-			{	return task<T>(typename task_node<T>::ptr(from));	}
+			{	return task<T>(from);	}
 
 			test( ContinuationIsScheduledImmediatellyForSingleAntecedent )
 			{
@@ -187,14 +26,14 @@ namespace tasker
 				auto invoked = false;
 
 				// INIT / ACT
-				task<string> t1 = when_all([&] (result_ref<void> /*r*/) {
+				task<string> t1 = when_all([&] (async_result<void> &&/*r*/) {
 					invoked = true;
 					return string();
 				}, q, from_node(t_void));
-				task<void> t2 = when_all([&] (result_ref<int> /*r*/) {
+				task<void> t2 = when_all([&] (async_result<int> &&/*r*/) {
 					invoked = true;
 				}, q, from_node(t_int));
-				task<int> t3 = when_all([&] (result_ref<string> /*r*/) {
+				task<int> t3 = when_all([&] (async_result<string> &&/*r*/) {
 					invoked = true;
 					return 123;
 				}, q, from_node(t_string));
@@ -224,10 +63,10 @@ namespace tasker
 				int iresult = 0;
 				string sresult;
 
-				auto t1 = when_all([&] (result_ref<int> r) {
+				auto t1 = when_all([&] (async_result<int> &&r) {
 					iresult = *r;
 				}, q, from_node(t_int));
-				auto t2 = when_all([&] (result_ref<string> r) {
+				auto t2 = when_all([&] (async_result<string> &&r) {
 					sresult = *r;
 					return 123;
 				}, q, from_node(t_string));
@@ -244,7 +83,7 @@ namespace tasker
 				assert_equal(0u, q.tasks.size());
 
 				// ACT
-				t2.then([&] (const async_result<int> &r) {	iresult = *r;	}, immediate);
+				std::move(t2).then([&] (const async_result<int> &r) {	iresult = *r;	}, immediate);
 
 				// ASSERT
 				assert_equal(123, iresult);
@@ -256,17 +95,17 @@ namespace tasker
 				// INIT
 				mocks::queue q;
 				const auto t_void = make_shared<task_node<void>>();
-				const auto t_int = make_shared<task_node<int>>();
+				const auto t_int = make_shared<task_node<unique_ptr<int>>>();
 				const auto t_string = make_shared<task_node<string>>();
 				auto invoked = false;
-				int iresult = 0;
+				unique_ptr<int> iresult;
 				string sresult;
 
 				// INIT / ACT
-				task<string> t1 = when_all([&] (result_ref<void> r1, result_ref<int> r2, result_ref<string> r3) {
+				task<string> t1 = when_all([&] (async_result<void> &&r1, async_result<unique_ptr<int>> &&r2, async_result<string> &&r3) {
 					invoked = true;
 					*r1;
-					iresult = *r2;
+					iresult = std::move(*r2);
 					sresult = *r3;
 					return string("lorem ipsum amet dolor");
 				}, q, from_node(t_void), from_node(t_int), from_node(t_string));
@@ -279,7 +118,7 @@ namespace tasker
 				assert_equal(0u, q.tasks.size());
 
 				// ACT
-				t_int->set(314);
+				t_int->set(unique_ptr<int>(new int(314)));
 
 				// ASSERT
 				assert_equal(1u, q.tasks.size());
@@ -291,8 +130,66 @@ namespace tasker
 				// ASSERT
 				assert_is_empty(q.tasks);
 				assert_is_true(invoked);
-				assert_equal(314, iresult);
+				assert_equal(314, *iresult);
 				assert_equal("Lorem ipsum", sresult);
+			}
+
+
+			test( SharedTasksCanBeMixedWithMoveOnlyTasks )
+			{
+				// INIT
+				mocks::queue q;
+				const auto t_shared_int = make_shared<task_node<int>>();
+				const auto t_unique_ptr = make_shared<task_node<unique_ptr<int>>>();
+				const auto t_shared_void = make_shared<task_node<void>>();
+				const auto t_string = make_shared<task_node<string>>();
+				auto s1 = from_node(t_shared_int).share();
+				auto s2 = from_node(t_shared_void).share();
+				auto u1 = from_node(t_unique_ptr);
+				auto invoked = false;
+				int shared_iresult = 0;
+				int other_shared_iresult = 0;
+				unique_ptr<int> moved_iresult;
+				string sresult;
+
+				// INIT / ACT
+				task<string> t = when_all([&] (const async_result<int> &r1, async_result<unique_ptr<int>> &&r2,
+					const async_result<void> &r3, async_result<string> &&r4) {
+					invoked = true;
+					shared_iresult = *r1;
+					moved_iresult = std::move(*r2);
+					*r3;
+					sresult = std::move(*r4);
+					return string("mixed");
+				}, q, s1, std::move(u1), s2, from_node(t_string));
+
+				s1.then([&] (const async_result<int> &r) {	other_shared_iresult = *r;	}, immediate);
+
+				// ACT
+				t_shared_int->set(42);
+				t_shared_void->set();
+				t_string->set("lorem ipsum");
+
+				// ASSERT
+				assert_equal(0u, q.tasks.size());
+				assert_equal(42, other_shared_iresult);
+
+				// ACT
+				t_unique_ptr->set(unique_ptr<int>(new int(314)));
+
+				// ASSERT
+				assert_equal(1u, q.tasks.size());
+				assert_is_false(invoked);
+
+				// ACT
+				q.run_one();
+
+				// ASSERT
+				assert_is_empty(q.tasks);
+				assert_is_true(invoked);
+				assert_equal(42, shared_iresult);
+				assert_equal(314, *moved_iresult);
+				assert_equal("lorem ipsum", sresult);
 			}
 		end_test_suite
 	}

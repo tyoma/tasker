@@ -8,7 +8,7 @@
 
 using namespace std;
 
-namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
+namespace not_tasker // Made intentionally to verify Koenig lookup is working.
 {
 	namespace tests
 	{
@@ -29,18 +29,23 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 		inline vector<T> operator +(vector<T> lhs, const T& rhs)
 		{	return lhs.push_back(rhs), lhs;	}
 
+		template <typename T>
+		inline task<T> from_node(const shared_ptr<task_node<T>> &n)
+		{	return task<T>(n);	}
+
 		begin_test_suite( SugarTests )
 			test( RightShiftInvokesThenAndReturnsItsTaskImmediately )
 			{
 				// INIT
 				auto called = 0;
-				auto completion_v = make_shared<task_node<void>>();
+				auto completion1_v = make_shared<task_node<void>>();
+				auto completion2_v = make_shared<task_node<void>>();
 
-				completion_v->set();
-				task<void> completed_v_task(std::move(completion_v));
+				completion1_v->set();
+				completion2_v->set();
 
 				// ACT
-				task<void> t1 = completed_v_task >> next([&] (const async_result<void> &) {
+				task<void> t1 = from_node(completion1_v) >> next([&] (const async_result<void> &) {
 					++called;
 				}, immediate);
 
@@ -48,7 +53,7 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 				assert_equal(1, called);
 
 				// ACT
-				task<double> t2 = completed_v_task >> next([&](const async_result<void> &) {
+				task<double> t2 = from_node(completion2_v) >> next([&] (async_result<void> &&) {
 					++called;
 					return 1.14;
 				}, immediate);
@@ -58,7 +63,7 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 
 				assert_equal(2, called);
 
-				t2.then([&](const async_result<double>& r) {	v = *r;	}, immediate);
+				std::move(t2).then([&](const async_result<double>& r) {	v = *r;	}, immediate);
 				assert_equal(1.14, v);
 			}
 
@@ -71,10 +76,9 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 				mocks::queue q;
 
 				completion_v->set();
-				task<void> completed_v_task(std::move(completion_v));
 
 				// ACT
-				completed_v_task >> next([&] (const async_result<void> &) {
+				from_node(completion_v) >> next([&] (const async_result<void> &) {
 					++called;
 				}, q);
 
@@ -119,10 +123,9 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 				auto completion_v = make_shared<task_node<void>>();
 
 				completion_v->set();
-				task<void> completed_v_task(std::move(completion_v));
 
 				// ACT
-				completed_v_task
+				from_node(completion_v)
 					>> [&] (const async_result<void> &) {
 						log.push_back(1);
 						return 71;
@@ -222,7 +225,7 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 				} / immediate;
 
 				// ASSERT
-				t_int.then([&] (const async_result<int> &r) {
+				std::move(t_int).then([&] (const async_result<int> &r) {
 					value = *r;
 				}, immediate);
 				assert_equal(2, called);
@@ -254,16 +257,18 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 			}
 
 
-			test( OperatorPlusCombinesTasksIntoATuple )
+			test( OperatorAndCombinesTasksIntoATuple )
 			{
 				// INIT / ACT / ASSERT
-				tuple<task<void>, task<string>> group1
+				tuple<task<void> /*&&*/, task<string> &&> group1
 					= tasker::go >> [] {} / immediate & tasker::go >> [] { return string(); } / immediate;
-				tuple<task<void>, task<double>> group2
+				tuple<task<void> &&, task<double> &&> group2
 					= tasker::go >> [] {} / immediate & tasker::go >> [] { return 3.14; } / immediate;
-				tuple<task<string>, task<void>, task<double>> group3
+				tuple<task<string> &&, task<void> &&, task<double> &&> group3
 					= tasker::go >> [] { return string(); } / immediate & (tasker::go >> [] {} / immediate & tasker::go >> [] { return 3.14; } / immediate);
-				tuple<task<string>, task<void>, task<double>> group4
+				tuple<task<string> &&, task<void> &&, task<double> &&> group4
+					= (tasker::go >> [] { return string(); } / immediate & tasker::go >> [] {} / immediate) & tasker::go >> [] { return 3.14; } / immediate;
+				tuple<task<string>&&, task<void> /*&&*/, task<double> /*&&*/> group5 // Intentionally using /*&&*/ to verify a r-value is passed along the way.
 					= (tasker::go >> [] { return string(); } / immediate & tasker::go >> [] {} / immediate) & tasker::go >> [] { return 3.14; } / immediate;
 			}
 
@@ -280,8 +285,8 @@ namespace no_a_tasker // Made intentionally to verify Koenig lookup is working.
 				string called_str;
 
 				// ACT
-				task<double> t = (task<void>(std::move(completion_v)) & task<string>(std::move(completion_str)))
-					>> [&](const async_result<void> &, const async_result<string> &r) {
+				task<double> t = (from_node(completion_v) & from_node(completion_str))
+					>> [&] (const async_result<void> &, const async_result<string> &r) {
 						called_str = *r;
 						++called;
 						return 1.17;
